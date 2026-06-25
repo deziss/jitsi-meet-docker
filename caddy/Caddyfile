@@ -1,0 +1,14 @@
+:8888 {
+    # WebSocket and BOSH for XMPP traffic
+    handle /http-bind* {
+        reverse_proxy prosody:5280
+    }
+    handle /xmpp-websocket* {
+        reverse_proxy prosody:5280
+    }
+
+    # Video Bridge Colibri WebSocket traffic
+    handle /colibri-ws* {
+        reverse_proxy jvb:9090
+    }
+}

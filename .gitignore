@@ -1,0 +1,15 @@
+*.bak
+*.swp
+docker-compose.override.yml
+log-analyser/grafana
+**/.DS_Store
+**/.idea
+graphify-out/
+AGENTS.md
+CLAUDE.md
+docker-compose.prod.yml
+meet/
+.dockerignore
+node_modules
+package-lock.json
+Dockerfile.dev

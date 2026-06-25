@@ -1,0 +1,375 @@
+# ─────────────────────────────────────────────────────────────
+#  Jitsi Meet Stack (Headless — no Jitsi Web)
+#  Components: Prosody, Jicofo, JVB, Jibri, Jigasi,
+#              Etherpad, Excalidraw + Excalidraw Backend
+#
+#  meet-admin connects via shared Docker network (jitsi-meet-svc-net)
+#  Reference: https://github.com/jitsi/docker-jitsi-meet
+#
+#  Usage:
+#    docker compose up -d                          # core + etherpad + excalidraw
+#    docker compose --profile recording up -d      # + jibri
+#    docker compose --profile sip up -d            # + jigasi
+#    docker compose --profile full up -d           # everything
+# ─────────────────────────────────────────────────────────────
+
+networks:
+  meet.jitsi:
+    driver: bridge
+    name: jitsi-meet-svc-net
+
+volumes:
+  prosody_data:
+  prosody_plugins:
+  jicofo_data:
+  jvb_data:
+  jibridata:
+  etherpad_data:
+  excalidraw_data:
+  jigasi_data:
+
+services:
+
+  # ═══════════════════════════════════════════
+  #  Jitsi Web — serves the meeting UI + external_api.js
+  #  meet-admin embeds meetings via JitsiMeetExternalAPI
+  # ═══════════════════════════════════════════
+  web:
+    image: jitsi/web:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-web
+    restart: unless-stopped
+    depends_on:
+      prosody:
+        condition: service_started
+    ports:
+      - '${WEB_PORT:-8443}:80'
+    environment:
+      - ENABLE_AUTH=1
+      - AUTH_TYPE=jwt
+      - JWT_APP_ID=${JWT_APP_ID:-meetadmin}
+      - JWT_APP_SECRET=${JWT_APP_SECRET:-devsecret}
+      - ENABLE_GUESTS=${ENABLE_GUESTS:-1}
+      - PUBLIC_URL=${PUBLIC_URL:-https://meet.example.io}
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MUC_DOMAIN=conference.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_GUEST_DOMAIN=guest.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MODULES_DOMAIN=lobby.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_BOSH_URL_BASE=http://prosody:5280
+      - TZ=${TZ:-UTC}
+      - ENABLE_XMPP_WEBSOCKET=0
+      - DISABLE_HTTPS=1
+      - BOSH_RELATIVE=true
+      - ETHERPAD_URL_BASE=http://etherpad:9001
+      - WHITEBOARD_ENABLED=1
+      - WHITEBOARD_COLLAB_SERVER_PUBLIC_URL=${EXCALIDRAW_PUBLIC_URL:-http://localhost:8081}
+      - ENABLE_RECORDING=${ENABLE_RECORDING:-1}
+    networks:
+      - meet.jitsi
+
+  # ═══════════════════════════════════════════
+  #  Prosody — XMPP signaling server
+  #  Foundation: all Jitsi components register here
+  # ═══════════════════════════════════════════
+  prosody:
+    image: jitsi/prosody:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-prosody
+    restart: unless-stopped
+    expose:
+      - '5222'
+      - '5269'
+      - '5347'
+      - '5280'
+    ports:
+      # BOSH/WebSocket endpoint for browser → Prosody signaling
+      - '${BOSH_PORT:-5280}:5280'
+    environment:
+      # Auth
+      - AUTH_TYPE=jwt
+      - JWT_APP_ID=${JWT_APP_ID:-meetadmin}
+      - JWT_APP_SECRET=${JWT_APP_SECRET:-devsecret}
+      - JWT_ACCEPTED_ISSUERS=${JWT_APP_ID:-meetadmin}
+      - JWT_ACCEPTED_AUDIENCES=${JWT_APP_ID:-meetadmin}
+      - JWT_ALLOW_EMPTY=0
+      - ENABLE_GUESTS=${ENABLE_GUESTS:-1}
+      # Public URL
+      - PUBLIC_URL=${PUBLIC_URL:-https://meet.example.io}
+      # XMPP domains
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MUC_DOMAIN=conference.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_GUEST_DOMAIN=guest.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MODULES_DOMAIN=lobby.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_RECORDER_DOMAIN=recorder.${XMPP_DOMAIN:-meet.example.io}
+      # Inter-service passwords
+      - JICOFO_AUTH_PASSWORD=${JICOFO_AUTH_PASSWORD}
+      - JVB_AUTH_PASSWORD=${JVB_AUTH_PASSWORD}
+      - JIGASI_XMPP_PASSWORD=${JIGASI_XMPP_PASSWORD}
+      - JIBRI_RECORDER_PASSWORD=${JIBRI_RECORDER_PASSWORD}
+      - JIBRI_XMPP_PASSWORD=${JIBRI_XMPP_PASSWORD}
+      # Misc
+      - TZ=${TZ:-UTC}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      # Enable BOSH and WebSocket for browser access (no Jitsi Web needed)
+      - ENABLE_XMPP_WEBSOCKET=1
+      - XMPP_CROSS_DOMAIN=true
+      - GLOBAL_MODULES=statistics,http_openmetrics
+      - GLOBAL_CONFIG=statistics_interval = 15
+    volumes:
+      - prosody_data:/config
+      - prosody_plugins:/prosody-plugins-custom
+    networks:
+      meet.jitsi:
+        aliases:
+          - prosody
+          - ${XMPP_DOMAIN:-meet.example.io}
+          - auth.${XMPP_DOMAIN:-meet.example.io}
+          - conference.${XMPP_DOMAIN:-meet.example.io}
+          - internal-muc.${XMPP_DOMAIN:-meet.example.io}
+          - guest.${XMPP_DOMAIN:-meet.example.io}
+          - lobby.${XMPP_DOMAIN:-meet.example.io}
+          - recorder.${XMPP_DOMAIN:-meet.example.io}
+
+  # ═══════════════════════════════════════════
+  #  Jicofo — Conference Focus (session manager)
+  #  Allocates conferences to available JVB instances
+  # ═══════════════════════════════════════════
+  jicofo:
+    image: jitsi/jicofo:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-jicofo
+    restart: unless-stopped
+    depends_on:
+      prosody:
+        condition: service_started
+    environment:
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MUC_DOMAIN=conference.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_SERVER=prosody
+      - JICOFO_AUTH_PASSWORD=${JICOFO_AUTH_PASSWORD}
+      - JVB_BREWERY_MUC=jvbbrewery
+      - JIBRI_BREWERY_MUC=JibriBrewery
+      - JIGASI_BREWERY_MUC=jigasibrewery
+      - JIBRI_PENDING_TIMEOUT=90
+      - JICOFO_ENABLE_BRIDGE_HEALTH_CHECKS=true
+      - TZ=${TZ:-UTC}
+    volumes:
+      - jicofo_data:/config
+    networks:
+      - meet.jitsi
+
+  # ═══════════════════════════════════════════
+  #  JVB — Jitsi Videobridge (SFU media router)
+  #  Routes video/audio streams between participants
+  # ═══════════════════════════════════════════
+  jvb:
+    image: jitsi/jvb:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-jvb
+    restart: unless-stopped
+    depends_on:
+      prosody:
+        condition: service_started
+    ports:
+      - '${JVB_PORT:-10000}:${JVB_PORT:-10000}/udp'
+    environment:
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_SERVER=prosody
+      - JVB_AUTH_PASSWORD=${JVB_AUTH_PASSWORD}
+      - JVB_BREWERY_MUC=jvbbrewery
+      - JVB_PORT=${JVB_PORT:-10000}
+      - JVB_STUN_SERVERS=${JVB_STUN_SERVERS:-meet-jit-si-turnrelay.jitsi.net:443}
+      - JVB_ADVERTISE_IPS=${JVB_ADVERTISE_IPS:-}
+      - JVB_WS_SERVER_ID=${JVB_WS_SERVER_ID:-default-id}
+      - PUBLIC_URL=${PUBLIC_URL:-https://meet.example.io}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - jvb_data:/config
+    networks:
+      - meet.jitsi
+
+  # ═══════════════════════════════════════════
+  #  Jibri — Recording & Livestreaming
+  #  Headless Chrome + FFmpeg capture
+  #  Finalize script uploads to MinIO & notifies meet-admin API
+  #
+  #  Activate: docker compose --profile recording up -d
+  # ═══════════════════════════════════════════
+  jibri:
+    image: jitsi/jibri:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-jibri
+    restart: unless-stopped
+    profiles:
+      - recording
+      - full
+    depends_on:
+      prosody:
+        condition: service_started
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    shm_size: 2gb
+    environment:
+      - XMPP_SERVER=prosody
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MUC_DOMAIN=conference.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_RECORDER_DOMAIN=recorder.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_PORT=5222
+      - JIBRI_XMPP_USER=jibri
+      - JIBRI_XMPP_PASSWORD=${JIBRI_XMPP_PASSWORD}
+      - JIBRI_RECORDER_USER=recorder
+      - JIBRI_RECORDER_PASSWORD=${JIBRI_RECORDER_PASSWORD}
+      - JIBRI_BREWERY_MUC=JibriBrewery
+      - JIBRI_RECORDING_DIR=/recordings
+      - JIBRI_FINALIZE_RECORDING_SCRIPT_PATH=/finalize.sh
+      - JIBRI_STRIP_DOMAIN_JID=conference
+      - JIBRI_USAGE_TIMEOUT=0
+      - DISPLAY=:0
+      - TZ=${TZ:-UTC}
+      # MinIO upload (used by finalize script)
+      - S3_ENDPOINT=${S3_ENDPOINT:-http://minio:9000}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:-minioadmin}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:-minioadmin}
+      - S3_BUCKET=${S3_BUCKET:-meet-admin}
+      # meet-admin API webhook
+      - API_INTERNAL_URL=${API_INTERNAL_URL:-http://api:3000/api/v1}
+      - JIBRI_WEBHOOK_SECRET=${JIBRI_WEBHOOK_SECRET:-changeme}
+    volumes:
+      - jibridata:/recordings
+      - ./jibri/jibri.conf:/etc/jibri/jibri.conf:ro
+      - ./jibri/logging.properties:/etc/jibri/logging.properties:ro
+      - ./scripts/jibri-finalize.sh:/finalize.sh:ro
+    ports:
+      - '2222:2222'
+      - '3333:3333'
+    networks:
+      - meet.jitsi
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -sf http://localhost:2222/jibri/api/v1.0/health || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ═══════════════════════════════════════════
+  #  Jigasi — SIP Gateway (phone dial-in/dial-out)
+  #
+  #  Activate: docker compose --profile sip up -d
+  # ═══════════════════════════════════════════
+  jigasi:
+    image: jitsi/jigasi:${JITSI_IMAGE_VERSION:-stable}
+    container_name: meet-jigasi
+    restart: unless-stopped
+    profiles:
+      - sip
+      - full
+    depends_on:
+      prosody:
+        condition: service_started
+    environment:
+      - XMPP_SERVER=prosody
+      - XMPP_DOMAIN=${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_AUTH_DOMAIN=auth.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_MUC_DOMAIN=conference.${XMPP_DOMAIN:-meet.example.io}
+      - XMPP_INTERNAL_MUC_DOMAIN=internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - JIGASI_XMPP_USER=jigasi
+      - JIGASI_XMPP_PASSWORD=${JIGASI_XMPP_PASSWORD}
+      - JIGASI_BREWERY_MUC=jigasibrewery@internal-muc.${XMPP_DOMAIN:-meet.example.io}
+      - JIGASI_SIP_URI=${JIGASI_SIP_URI:-}
+      - JIGASI_SIP_PASSWORD=${JIGASI_SIP_PASSWORD:-}
+      - JIGASI_SIP_SERVER_ADDRESS=${JIGASI_SIP_SERVER:-}
+      - JIGASI_SIP_PORT=${JIGASI_SIP_PORT:-5060}
+      - JIGASI_SIP_TRANSPORT=${JIGASI_SIP_TRANSPORT:-UDP}
+      - ENABLE_TRANSCRIPTION=${ENABLE_TRANSCRIPTION:-false}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - jigasi_data:/config
+    ports:
+      - '5060:5060/udp'
+      - '5060:5060/tcp'
+    networks:
+      - meet.jitsi
+
+  # ═══════════════════════════════════════════
+  #  Etherpad — Collaborative shared notes
+  # ═══════════════════════════════════════════
+  etherpad:
+    image: etherpad/etherpad:latest
+    container_name: meet-etherpad
+    restart: unless-stopped
+    ports:
+      - '${ETHERPAD_PORT:-9001}:9001'
+    environment:
+      - TITLE=Meet - Shared Notes
+      - SKIN=colibris
+      - DEFAULT_PAD_TEXT=Welcome to Shared Notes!%0A%0AStart typing to collaborate in real-time...
+      - PADDING_AND_MARGIN=false
+      - SITE_NAME=Meet Etherpad
+      - EXPRESS_SESSION_SECRET=${ETHERPAD_SESSION_SECRET:-CHANGE_ME_random_string}
+      - SUPERUSER_PASSWORD=${ETHERPAD_ADMIN_PASSWORD:-CHANGE_ME_superuser}
+    volumes:
+      - etherpad_data:/var/etherpad-lite/var
+    networks:
+      meet.jitsi:
+        aliases:
+          - etherpad
+          - etherpad.meet.jitsi
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://127.0.0.1:9001']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ═══════════════════════════════════════════
+  #  Excalidraw — Collaborative whiteboard (frontend)
+  # ═══════════════════════════════════════════
+  excalidraw:
+    image: excalidraw/excalidraw:latest
+    container_name: meet-excalidraw
+    restart: unless-stopped
+    ports:
+      - '${EXCALIDRAW_PORT:-8081}:80'
+    environment:
+      - ENDPOINT=${EXCALIDRAW_PUBLIC_URL:-http://localhost:8081}
+      - TITLE=Meet - Whiteboard
+      - DISABLE_SIGNING=true
+      - ALLOWED_ROOM_NAMES=.*
+      - ENABLE_ANONYMOUS_ROOMS=true
+      - REQUIRE_AUTH=false
+      - AUTH_TYPE=none
+    volumes:
+      - excalidraw_data:/app/data
+    networks:
+      meet.jitsi:
+        aliases:
+          - excalidraw
+          - excalidraw.meet.jitsi
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:80']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ═══════════════════════════════════════════
+  #  Excalidraw Backend — WebSocket collab server
+  #  Required for real-time whiteboard collaboration
+  # ═══════════════════════════════════════════
+  excalidraw-backend:
+    image: jitsi/excalidraw-backend:latest
+    container_name: meet-excalidraw-backend
+    restart: unless-stopped
+    expose:
+      - '3002'
+    networks:
+      meet.jitsi:
+        aliases:
+          - whiteboard
+          - whiteboard.meet.jitsi

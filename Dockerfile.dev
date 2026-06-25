@@ -1,0 +1,16 @@
+FROM node:18-bullseye
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y make jq
+
+# Copy dependencies definitions first to cache installation
+COPY meet/package.json meet/package-lock.json ./
+RUN npm install --legacy-peer-deps
+
+# Copy the rest of the frontend repository
+COPY meet/ ./
+
+EXPOSE 8080
+
+CMD ["make", "dev"]
